@@ -1,0 +1,26 @@
+From 8bbe4fef3a0ec60f09bf3a1301230bd291412f50 Mon Sep 17 00:00:00 2001
+From: Ilya Fedin <fedin-ilja2010@ya.ru>
+Date: Mon, 7 Dec 2026 08:49:14 +0400
+Subject: [PATCH 19/19] Stopped warning about missing IDWriteFactory2 on every
+ glyph.
+
+Windows 7 has no IDWriteFactory2, and the IDWriteFactory fallback renders correctly.
+---
+ src/gui/text/windows/qwindowsfontenginedirectwrite.cpp | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp b/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
+index 9256ea7c430..c94908e38e4 100644
+--- a/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
++++ b/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
+@@ -1680,7 +1680,6 @@ QImage QWindowsFontEngineDirectWrite::imageForGlyph(glyph_t t,
+                                                                       &factory2);
+     ComPtr<IDWriteGlyphRunAnalysis> glyphAnalysis;
+     if (!SUCCEEDED(hr)) {
+-        qErrnoWarning(hr, "%s: Failed to query IDWriteFactory2 interface.", __FUNCTION__);
+         hr = m_fontEngineData->directWriteFactory->CreateGlyphRunAnalysis(
+                     &glyphRun,
+                     1.0f,
+-- 
+2.56.1
+
