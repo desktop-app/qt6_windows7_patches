@@ -2,6 +2,8 @@ import struct
 import sys
 
 KEEP_DELAY = {
+    # CreateSystemIntl checks for the system ICU provider before using it.
+    'icu.dll',
     'api-ms-win-core-winrt-l1-1-0.dll',
     'api-ms-win-core-winrt-error-l1-1-0.dll',
     'api-ms-win-core-winrt-string-l1-1-0.dll',

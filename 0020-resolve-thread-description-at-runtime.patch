@@ -1,0 +1,21 @@
+Subject: [PATCH] Resolve thread descriptions at runtime on legacy Windows
+
+diff --git a/src/corelib/global/qlogging.cpp b/src/corelib/global/qlogging.cpp
+index 714005f4..5e4bce49 100644
+--- a/src/corelib/global/qlogging.cpp
++++ b/src/corelib/global/qlogging.cpp
+@@ -223,8 +223,13 @@ static bool qt_append_thread_name_to(QString &message)
+ #elif defined(Q_OS_WIN)
+ static bool qt_append_thread_name_to(QString &message)
+ {
++    static const auto getThreadDescription = reinterpret_cast<decltype(&GetThreadDescription)>(
++            reinterpret_cast<QFunctionPointer>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
++                                                              "GetThreadDescription")));
++    if (!getThreadDescription)
++        return false;
+     PWSTR description = nullptr;
+-    HRESULT hr = GetThreadDescription(GetCurrentThread(), &description);
++    HRESULT hr = getThreadDescription(GetCurrentThread(), &description);
+     std::unique_ptr<WCHAR, decltype(&LocalFree)> descriptionOwner(description, &LocalFree);
+     if (SUCCEEDED(hr)) {
+         QStringView threadName(description);

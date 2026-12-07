@@ -1,0 +1,16 @@
+Subject: [PATCH] Use the legacy monitor DPI fallback for window icons
+
+diff --git a/src/plugins/platforms/windows/qwindowswindow.cpp b/src/plugins/platforms/windows/qwindowswindow.cpp
+index 1e2ecdbf..a1a6e8cd 100644
+--- a/src/plugins/platforms/windows/qwindowswindow.cpp
++++ b/src/plugins/platforms/windows/qwindowswindow.cpp
+@@ -3850,7 +3850,8 @@ static UINT primaryScreenDpi()
+     if (const HMONITOR monitor = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY)) {
+         UINT dpiX;
+         UINT dpiY;
+-        if (SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)))
++        const auto getDpiForMonitor = QWindowsContext::shcoredll.getDpiForMonitor;
++        if (getDpiForMonitor && SUCCEEDED(getDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)))
+             return dpiX;
+     }
+     // Patch: GetDpiForSystem is missing before Windows 10 1607, fall back to

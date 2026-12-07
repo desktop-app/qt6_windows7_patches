@@ -1,6 +1,6 @@
 # qt6_windows7_patches
 
-Patches that make **qtbase 6.12.0** build and run on **Windows 7, 8 and 8.1**, and restore
+Patches that make **qtbase 6.12.1** build and run on **Windows 7, 8 and 8.1**, and restore
 the ANGLE OpenGL ES / EGL backend Qt 6 dropped.
 
 ## Applying
@@ -30,7 +30,7 @@ This series first, `qtbase_$QT` on top.
 ## The series
 
 Cumulative, apply in order. `0001` is the upstream backport as it came, everything after it
-is a separate change on top. Nothing here duplicates `qtbase_6.12.0` patches, they apply on top.
+is a separate change on top. Nothing here duplicates `qtbase_6.12.1` patches, they apply on top.
 
 | Patch | Files | What it is |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ is a separate change on top. Nothing here duplicates `qtbase_6.12.0` patches, th
 | 0004 | 40 | ANGLE OpenGL ES and EGL backend, from [dimula73/qtbase](https://github.com/dimula73/qtbase) `for-krita/6.11.0`, minus its env-gated resize experiments |
 | 0005 | 1 | ANGLE entry points resolved statically, so `libEGL.dll` and `libGLESv2.dll` are not shipped |
 | 0006 | 1 | Render-to-texture hole clipped to repainted region, also from Krita fork |
-| 0007 | 1 | Opaque windows on blit (DISCARD) swap chain so Present never blocks, same as `qtbase_6.12.0` change for stock path |
+| 0007 | 1 | Opaque windows on blit (DISCARD) swap chain so Present never blocks, same as `qtbase_6.12.1` change for stock path |
 | 0008 | 10 | ANGLE device-loss and resource recovery ported from our Qt 5 patches |
 | 0009 | 2 | GPU driver exclusions preserved when selecting ANGLE backends |
 | 0010 | 1 | System DPI, metrics and font scaling preserved in legacy Windows shims |
@@ -48,6 +48,13 @@ is a separate change on top. Nothing here duplicates `qtbase_6.12.0` patches, th
 | 0012 | 1 | GDI font database fallback for Windows 10 builds before 1709 |
 | 0013 | 1 | Schannel credentials on Windows versions before 1903 |
 | 0014 | 1 | ANGLE clear-surface path rejects a failed swap-chain allocation |
+| 0015 | 1 | Win7 swap chain uses the Qt 6.12 render-target data layout |
+| 0016 | 1 | Waitable timer Ex APIs are resolved at runtime |
+| 0017 | 1 | Per-monitor DPI icon helpers are resolved at runtime |
+| 0018 | 1 | DirectWrite glyph rendering on Windows 8.1 |
+| 0019 | 1 | Avoid repeated warnings when IDWriteFactory2 is unavailable |
+| 0020 | 1 | Qt logging looks up GetThreadDescription at runtime and falls back when it is unavailable |
+| 0021 | 1 | Window icon DPI uses the existing legacy monitor DPI fallback |
 
 ## What it does
 
@@ -61,7 +68,7 @@ back to OpenGL, and ANGLE over Direct3D 9Ex covers drivers with no usable deskto
 ## Moving to a new Qt version
 
 ```
-tools/port_to_version.sh v6.11.3 v6.12.0
+tools/port_to_version.sh v6.12.0 v6.12.1
 ```
 
 Re-merges every patched file against upstream and regenerates the series into `<workdir>/out`,
