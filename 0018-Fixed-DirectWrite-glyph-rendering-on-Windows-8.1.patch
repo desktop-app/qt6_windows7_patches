@@ -1,0 +1,58 @@
+From 5ee73ced1a3342835ff74984b0ed4ef88131976c Mon Sep 17 00:00:00 2001
+From: Ilya Fedin <fedin-ilja2010@ya.ru>
+Date: Mon, 7 Dec 2026 08:37:47 +0400
+Subject: [PATCH 18/19] Fixed DirectWrite glyph rendering on Windows 8.1.
+
+Its IDWriteFactory2::CreateGlyphRunAnalysis rejects DWRITE_GRID_FIT_MODE_DEFAULT with E_INVALIDARG.
+---
+ .../text/windows/qwindowsfontenginedirectwrite.cpp  | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp b/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
+index 2ee1d6e96b1..9256ea7c430 100644
+--- a/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
++++ b/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
+@@ -8,6 +8,7 @@
+ #include <QtCore/QtEndian>
+ #include <QtCore/QVarLengthArray>
+ #include <QtCore/QFile>
++#include <QtCore/QOperatingSystemVersion>
+ #include <private/qstringiterator_p.h>
+ #include <QtCore/private/qsystemlibrary_p.h>
+ #include <QtCore/private/qwinregistry_p.h>
+@@ -152,6 +153,14 @@ namespace {
+ 
+ }
+ 
++static DWRITE_GRID_FIT_MODE defaultGridFitMode()
++{
++    // Windows 8.1 rejects DWRITE_GRID_FIT_MODE_DEFAULT with E_INVALIDARG
++    return QOperatingSystemVersion::current() >= QOperatingSystemVersion::Windows10
++            ? DWRITE_GRID_FIT_MODE_DEFAULT
++            : DWRITE_GRID_FIT_MODE_ENABLED;
++}
++
+ static DWRITE_MEASURING_MODE renderModeToMeasureMode(DWRITE_RENDERING_MODE renderMode)
+ {
+     switch (renderMode) {
+@@ -1664,7 +1673,7 @@ QImage QWindowsFontEngineDirectWrite::imageForGlyph(glyph_t t,
+     DWRITE_MEASURING_MODE measureMode = renderModeToMeasureMode(renderMode);
+     DWRITE_GRID_FIT_MODE gridFitMode = fontDef.hintingPreference == QFont::PreferNoHinting
+             ? DWRITE_GRID_FIT_MODE_DISABLED
+-            : DWRITE_GRID_FIT_MODE_DEFAULT;
++            : defaultGridFitMode();
+ 
+     ComPtr<IDWriteFactory2> factory2;
+     HRESULT hr = m_fontEngineData->directWriteFactory->QueryInterface(__uuidof(IDWriteFactory2),
+@@ -1964,7 +1973,7 @@ QRect QWindowsFontEngineDirectWrite::alphaTextureBounds(glyph_t glyph,
+     DWRITE_MEASURING_MODE measureMode = renderModeToMeasureMode(renderMode);
+     DWRITE_GRID_FIT_MODE gridFitMode = fontDef.hintingPreference == QFont::PreferNoHinting
+                                            ? DWRITE_GRID_FIT_MODE_DISABLED
+-                                           : DWRITE_GRID_FIT_MODE_DEFAULT;
++                                           : defaultGridFitMode();
+ 
+     ComPtr<IDWriteFactory2> factory2 = nullptr;
+     HRESULT hr = m_fontEngineData->directWriteFactory->QueryInterface(__uuidof(IDWriteFactory2),
+-- 
+2.56.1
+
