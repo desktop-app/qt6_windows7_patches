@@ -1,0 +1,344 @@
+diff --git a/src/corelib/kernel/qeventdispatcher_win.cpp b/src/corelib/kernel/qeventdispatcher_win.cpp
+index 3f2a3c79..82d08c2b 100644
+--- a/src/corelib/kernel/qeventdispatcher_win.cpp
++++ b/src/corelib/kernel/qeventdispatcher_win.cpp
+@@ -11,6 +11,7 @@
+ #include "qset.h"
+ #include "qsocketnotifier.h"
+ #include "qvarlengtharray.h"
++#include "qmutex.h"
+ 
+ #include "qelapsedtimer.h"
+ #include "qcoreapplication_p.h"
+@@ -52,6 +53,20 @@ enum {
+ 
+ class QEventDispatcherWin32Private;
+ 
++class QWin7PreciseTimerSource : public QEnableSharedFromThis<QWin7PreciseTimerSource>
++{
++public:
++    QWin7PreciseTimerSource(QEventDispatcherWin32 *q, quint64 generation)
++        : dispatcher(q), generation(generation)
++    {
++    }
++
++    QMutex mutex;
++    QEventDispatcherWin32 *dispatcher;
++    UINT timerId = 0;
++    const quint64 generation;
++};
++
+ #if !defined(DWORD_PTR) && !defined(Q_OS_WIN64)
+ #define DWORD_PTR DWORD
+ #endif
+@@ -74,10 +89,169 @@ QEventDispatcherWin32Private::QEventDispatcherWin32Private()
+ 
+ QEventDispatcherWin32Private::~QEventDispatcherWin32Private()
+ {
++    Q_ASSERT(!preciseTimer);
+     if (internalHwnd)
+         DestroyWindow(internalHwnd);
+ }
+ 
++static bool qt_isPreWindows8()
++{
++    // SetCoalescableTimer is Windows 8+; its absence means Windows 7 or older.
++    static const bool preWindows8 =
++            ::GetProcAddress(::GetModuleHandle(L"User32"), "SetCoalescableTimer") == nullptr;
++    return preWindows8;
++}
++
++static quint64 qt_win7_precise_timer_deadline(qint64 interval)
++{
++    using namespace std::chrono;
++    // Round up at start and down on due checks so timers never expire early.
++    const auto now = ceil<milliseconds>(steady_clock::now().time_since_epoch());
++    return quint64(now.count()) + quint64(interval);
++}
++
++static QEvent::Type qt_win7_precise_timer_event_type()
++{
++    static const auto type = QEvent::Type(QEvent::registerEventType());
++    return type;
++}
++
++class QWin7PreciseTimerWakeEvent : public QEvent
++{
++public:
++    explicit QWin7PreciseTimerWakeEvent(quint64 generation)
++        : QEvent(qt_win7_precise_timer_event_type()), generation(generation)
++    {
++    }
++
++    const quint64 generation;
++};
++
++// The WinMM callback only posts a wake-up; records and rearming stay on the dispatcher thread.
++void WINAPI QT_WIN_CALLBACK qt_win7_precise_timer_proc(uint timerId, uint /*reserved*/, DWORD_PTR user, DWORD_PTR /*reserved*/, DWORD_PTR /*reserved*/)
++{
++    if (!timerId) // sanity check
++        return;
++    // Hold our own reference before claiming the source, so the owner can tear down safely.
++    auto source = reinterpret_cast<QWin7PreciseTimerSource *>(user)->sharedFromThis();
++    QMutexLocker locker(&source->mutex);
++    if (source->timerId != timerId || !source->dispatcher)
++        return;
++    source->timerId = 0;
++    timeKillEvent(timerId);
++    QCoreApplication::postEvent(source->dispatcher,
++            new QWin7PreciseTimerWakeEvent(source->generation));
++}
++
++void QEventDispatcherWin32Private::stopPreciseTimer()
++{
++    auto source = std::move(preciseTimer);
++    preciseTimerDeadline = 0;
++    if (!source)
++        return;
++    Q_Q(QEventDispatcherWin32);
++    UINT id;
++    {
++        QMutexLocker locker(&source->mutex);
++        id = std::exchange(source->timerId, 0);
++        source->dispatcher = nullptr;
++    }
++    // Do not wait for the callback while holding its mutex.
++    if (id)
++        timeKillEvent(id);
++    QCoreApplication::removePostedEvents(q, qt_win7_precise_timer_event_type());
++}
++
++void QEventDispatcherWin32Private::updatePreciseTimer()
++{
++    if (closingDown || preciseTimers.isEmpty()) {
++        stopPreciseTimer();
++        return;
++    }
++
++    auto nextDeadline = preciseTimers.cbegin().value();
++    for (auto deadline : std::as_const(preciseTimers)) {
++        if (deadline < nextDeadline)
++            nextDeadline = deadline;
++    }
++    // This also preserves a wake-up already posted by the current source.
++    if (preciseTimer && preciseTimerDeadline == nextDeadline)
++        return;
++
++    stopPreciseTimer();
++    Q_Q(QEventDispatcherWin32);
++    // Initialize the private event type on the owner thread before the callback.
++    qt_win7_precise_timer_event_type();
++    const auto now = qt_msectime();
++    const auto delay = nextDeadline > now ? nextDeadline - now : quint64(1);
++    preciseTimerDeadline = nextDeadline;
++    auto source = QSharedPointer<QWin7PreciseTimerSource>::create(q, ++preciseTimerGeneration);
++    UINT id;
++    {
++        // Publish the ID under the mutex before the callback can claim the source.
++        QMutexLocker locker(&source->mutex);
++        id = timeSetEvent(q26::saturating_cast<uint>(delay), 1,
++                qt_win7_precise_timer_proc, DWORD_PTR(source.data()),
++                TIME_CALLBACK_FUNCTION | TIME_PERIODIC | TIME_KILL_SYNCHRONOUS);
++        source->timerId = id;
++    }
++    if (id) {
++        preciseTimer = std::move(source);
++        return;
++    }
++
++    preciseTimerDeadline = 0;
++    qWarning("QEventDispatcherWin32Private: Failed to create a shared precise "
++             "timer, reverting to individual timers");
++    // On rearm failure, give every timer back to the original backend.
++    const auto timers = preciseTimers;
++    preciseTimers.clear();
++    for (auto it = timers.cbegin(); it != timers.cend(); ++it)
++        registerTimer(it.key());
++}
++
++void QEventDispatcherWin32Private::registerPreciseTimer(WinTimerInfo *t)
++{
++    t->timeout = qt_win7_precise_timer_deadline(t->interval);
++    preciseTimers.insert(t, t->timeout);
++    updatePreciseTimer();
++}
++
++void QEventDispatcherWin32Private::unregisterPreciseTimer(WinTimerInfo *t)
++{
++    if (preciseTimers.remove(t) == 0)
++        return;
++    QCoreApplicationPrivate::removePostedTimerEvent(t->dispatcher, t->timerId);
++    updatePreciseTimer();
++}
++
++void QEventDispatcherWin32Private::activatePreciseTimers(quint64 generation)
++{
++    if (!preciseTimer || generation != preciseTimerGeneration)
++        return;
++    stopPreciseTimer();
++    if (closingDown)
++        return;
++
++    Q_Q(QEventDispatcherWin32);
++    const auto now = qt_msectime();
++    QVarLengthArray<int> dueTimers;
++    for (auto it = preciseTimers.begin(); it != preciseTimers.end(); ++it) {
++        auto *t = it.key();
++        auto &deadline = it.value();
++        if (now < deadline)
++            continue;
++        dueTimers.append(t->timerId);
++        deadline += quint64(t->interval);
++        if (deadline <= now)
++            deadline = qt_win7_precise_timer_deadline(t->interval);
++    }
++    updatePreciseTimer();
++    // Deliver through postEvent so Qt compression and reentrancy handling apply.
++    for (int id : dueTimers)
++        QCoreApplication::postEvent(q, new QTimerEvent(id));
++}
++
+ // This function is called by a workerthread
+ void WINAPI QT_WIN_CALLBACK qt_fast_timer_proc(uint timerId, uint /*reserved*/, DWORD_PTR user, DWORD_PTR /*reserved*/, DWORD_PTR /*reserved*/)
+ {
+@@ -419,8 +593,19 @@ void QEventDispatcherWin32Private::sendTimerEvent(int timerId)
+         // send event, but don't allow it to recurse
+         t->inTimerEvent = true;
+ 
+-        // recalculate next emission
+-        calculateNextTimeout(t, qt_msectime());
++        // The scheduler owns the next deadline; keep remainingTime() aligned with it.
++        auto precise = preciseTimers.find(t);
++        if (precise != preciseTimers.end()) {
++            // Consume delivery overrun here so a stale wake-up cannot re-fire this interval.
++            const bool overdue = precise.value() <= qt_msectime();
++            if (overdue)
++                precise.value() = qt_win7_precise_timer_deadline(t->interval);
++            t->timeout = precise.value();
++            if (overdue)
++                updatePreciseTimer(); // May clear preciseTimers on arm failure.
++        } else {
++            calculateNextTimeout(t, qt_msectime());
++        }
+ 
+         QTimerEvent e(t->timerId);
+         QCoreApplication::sendEvent(t->obj, &e);
+@@ -464,6 +649,10 @@ QEventDispatcherWin32::QEventDispatcherWin32(QEventDispatcherWin32Private &dd, Q
+ 
+ QEventDispatcherWin32::~QEventDispatcherWin32()
+ {
++    Q_D(QEventDispatcherWin32);
++    d->closingDown = true;
++    // Stop callbacks while the QObject and its posted-event queue still exist.
++    d->stopPreciseTimer();
+ }
+ 
+ static bool isUserInputMessage(UINT message)
+@@ -732,6 +921,17 @@ void QEventDispatcherWin32::registerTimer(Qt::TimerId timerId, Duration interval
+     t->usesExtendedInterval = false;
+     t->isSecondTimeout = false;
+ 
++    if (qt_isPreWindows8()
++            && (timerType == Qt::PreciseTimer
++                || (timerType == Qt::CoarseTimer && t->interval <= 20))
++            && t->interval >= 1 && t->interval < 1000) {
++        if (timerType == Qt::CoarseTimer)
++            t->timerType = Qt::PreciseTimer;
++        d->timerDict.insert(t->timerId, t);
++        d->registerPreciseTimer(t); // Also handles fallback for all managed timers.
++        return;
++    }
++
+     d->registerTimer(t);
+ 
+     d->timerDict.insert(t->timerId, t);          // store timers in dict
+@@ -756,6 +956,7 @@ bool QEventDispatcherWin32::unregisterTimer(Qt::TimerId timerId)
+     if (!t)
+         return false;
+ 
++    d->unregisterPreciseTimer(t);
+     d->unregisterTimer(t);
+     return true;
+ }
+@@ -783,6 +984,7 @@ bool QEventDispatcherWin32::unregisterTimers(QObject *object)
+         Q_ASSERT(t);
+         if (t->obj == object) {
+             it = d->timerDict.erase(it);
++            d->unregisterPreciseTimer(t);
+             d->unregisterTimer(t);
+         } else {
+             ++it;
+@@ -866,6 +1068,9 @@ void QEventDispatcherWin32::closingDown()
+ {
+     Q_D(QEventDispatcherWin32);
+ 
++    d->closingDown = true;
++    d->stopPreciseTimer();
++
+     // clean up any socketnotifiers
+     while (!d->sn_read.isEmpty())
+         doUnregisterSocketNotifier((*(d->sn_read.begin()))->obj);
+@@ -876,12 +1081,12 @@ void QEventDispatcherWin32::closingDown()
+     Q_ASSERT(d->active_fd.isEmpty());
+ 
+     // clean up any timers
+-    for (WinTimerInfo *t : std::as_const(d->timerDict))
++    for (WinTimerInfo *t : std::as_const(d->timerDict)) {
++        d->unregisterPreciseTimer(t);
+         d->unregisterTimer(t);
++    }
+     d->timerDict.clear();
+ 
+-    d->closingDown = true;
+-
+     if (d->sendPostedEventsTimerId != 0)
+         KillTimer(d->internalHwnd, d->sendPostedEventsTimerId);
+     d->sendPostedEventsTimerId = 0;
+@@ -890,6 +1095,10 @@ void QEventDispatcherWin32::closingDown()
+ bool QEventDispatcherWin32::event(QEvent *e)
+ {
+     Q_D(QEventDispatcherWin32);
++    if (e->type() == qt_win7_precise_timer_event_type()) {
++        d->activatePreciseTimers(static_cast<QWin7PreciseTimerWakeEvent *>(e)->generation);
++        return true;
++    }
+     switch (e->type()) {
+     case QEvent::ZeroTimerEvent: {
+         QZeroTimerEvent *zte = static_cast<QZeroTimerEvent*>(e);
+diff --git a/src/corelib/kernel/qeventdispatcher_win_p.h b/src/corelib/kernel/qeventdispatcher_win_p.h
+index 91f0e960..933bc45e 100644
+--- a/src/corelib/kernel/qeventdispatcher_win_p.h
++++ b/src/corelib/kernel/qeventdispatcher_win_p.h
+@@ -20,12 +20,14 @@
+ #include "QtCore/qt_windows.h"
+ #include "QtCore/qhash.h"
+ #include "QtCore/qatomic.h"
++#include "QtCore/qsharedpointer.h"
+ 
+ #include "qabstracteventdispatcher_p.h"
+ 
+ QT_BEGIN_NAMESPACE
+ 
+ class QEventDispatcherWin32Private;
++class QWin7PreciseTimerSource;
+ 
+ // forward declaration
+ LRESULT QT_WIN_CALLBACK qt_internal_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp);
+@@ -131,6 +133,17 @@ public:
+     void unregisterTimer(WinTimerInfo *t);
+     void sendTimerEvent(int timerId);
+ 
++    // Dispatcher-thread only; the WinMM callback merely posts a wake-up event.
++    QHash<WinTimerInfo *, quint64> preciseTimers;
++    QSharedPointer<QWin7PreciseTimerSource> preciseTimer;
++    quint64 preciseTimerGeneration = 0;
++    quint64 preciseTimerDeadline = 0;
++    void registerPreciseTimer(WinTimerInfo *t);
++    void unregisterPreciseTimer(WinTimerInfo *t);
++    void updatePreciseTimer();
++    void stopPreciseTimer();
++    void activatePreciseTimers(quint64 generation);
++
+     // socket notifiers
+     QSNDict sn_read;
+     QSNDict sn_write;
