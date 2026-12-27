@@ -55,11 +55,19 @@ is a separate change on top. Nothing here duplicates `qtbase_6.12.1` patches, th
 | 0019 | 1 | Avoid repeated warnings when IDWriteFactory2 is unavailable |
 | 0020 | 1 | Qt logging looks up GetThreadDescription at runtime and falls back when it is unavailable |
 | 0021 | 1 | Window icon DPI uses the existing legacy monitor DPI fallback |
+| 0022 | 2 | Schedule short precise timers from one WinMM timer per dispatcher on Windows 7 |
+| 0023 | 1 | Share short timers on Windows 8 and later and coalesce 1 ms wake-ups |
 
 ## What it does
 
 Qt 6 assumes Windows 10 APIs are always present; the series resolves them at runtime and
-falls back on Windows 7. Stock Qt 6 behaviour is kept on newer Windows.
+falls back on Windows 7.
+
+Short precise timers (1 to 999 ms) share a single WinMM source per event dispatcher.
+This includes coarse timers promoted to precise by Qt. On Windows 8 and later, while
+a 1 ms timer is active, that source ticks periodically with at most one wake-up queued.
+Otherwise the dispatcher schedules the next deadline. If the shared source cannot be
+armed, the existing individual timer fallback remains available.
 
 DirectComposition is Windows 8+, so Windows 7 gets the plain swap chain path. QRhi over D3D11
 also needs `ID3D11DeviceContext1` from the Platform Update (KB2670838); without it Qt falls
